@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "storage-replica-verifier"
-version = "0.1.0"
-description = "Read-only storage headroom guardrail checker, replica ledger auditor, and checksum-verified duplicate report builder."
+version = "0.2.0"
+description = "Read-only storage headroom checker, symlink-safe streaming manifest builder/verifier, backup/filesystem tool output parsers, and fail-closed N-replica quorum gate."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

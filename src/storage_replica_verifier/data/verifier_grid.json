@@ -1,7 +1,7 @@
 {
-  "schema_id": "universal.storage_replica_grid.v1",
-  "generation": 1,
-  "active_cell_id": "readonly_audit_v1",
+  "schema_id": "universal.storage_replica_grid.v2",
+  "generation": 2,
+  "active_cell_id": "content_verified_quorum_v2",
   "parameters": {
     "min_free_bytes_warn": { "type": "integer_range", "low": 1073741824, "active": 21474836480, "high": 549755813888 },
     "min_free_bytes_block": { "type": "integer_range", "low": 268435456, "active": 5368709120, "high": 107374182400 },
@@ -15,6 +15,26 @@
       "values": [["retry_pending", "pending", "timeout", "partial", "error"]],
       "active": ["retry_pending", "pending", "timeout", "partial", "error"]
     },
+    "default_hash_algorithm": {
+      "type": "choice",
+      "values": ["sha256", "sha512", "blake2b", "blake3"],
+      "active": "sha256"
+    },
+    "supported_hash_algorithms": {
+      "type": "choice",
+      "values": [["sha256", "sha512", "blake2b", "blake3"]],
+      "active": ["sha256", "sha512", "blake2b", "blake3"]
+    },
+    "stream_chunk_bytes": { "type": "integer_range", "low": 4096, "active": 1048576, "high": 16777216 },
+    "required_replica_quorum": { "type": "integer_range", "low": 2, "active": 2, "high": 6 },
+    "max_manifest_errors_before_fail": { "type": "integer_range", "low": 0, "active": 0, "high": 10 },
+    "max_hash_hex_min_chars": { "type": "integer_range", "low": 32, "active": 64, "high": 128 },
+    "csv_formula_prefixes": {
+      "type": "choice",
+      "values": [["=", "+", "-", "@", "\t", "\r"]],
+      "active": ["=", "+", "-", "@", "\t", "\r"]
+    },
+    "scrub_stale_days_warn": { "type": "integer_range", "low": 7, "active": 30, "high": 180 },
     "json_indent_spaces": { "type": "integer_range", "low": 0, "active": 2, "high": 8 }
   }
 }

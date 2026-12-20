@@ -1,6 +1,20 @@
 import ast
+import json
+import subprocess
+import sys
 from pathlib import Path
-from storage_replica_verifier import audit_mount_headroom, audit_sync_ledger, load_grid
+
+from storage_replica_verifier import (
+    audit_mount_headroom,
+    audit_sync_ledger,
+    build_tree_manifest,
+    digest_file_streaming,
+    evaluate_reclaim_quorum,
+    format_hashdeep_csv,
+    load_grid,
+    parse_tool_output,
+    verify_manifest_against_tree,
+)
 
 ALLOWED_NUMBERS = {0, 1, -1, 0.0, 1.0}
 
@@ -23,13 +37,155 @@ def test_mount_headroom_and_ledger_audit(tmp_path):
     assert ledger["needs_attention_count"] == 2
 
 
-def test_zero_hardcoded_numeric_literals_ast_gate():
+def test_streaming_manifest_verify_tamper_symlink_and_csv(tmp_path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "alpha.txt").write_text("hello world\n", encoding="utf-8")
+    (data_dir / "=danger.txt").write_text("formula test\n", encoding="utf-8")
+    (data_dir / "link.txt").symlink_to(data_dir / "alpha.txt")
+
+    man = build_tree_manifest(data_dir)
+    assert man["entry_count"] == 2
+    assert "link.txt" in man["skipped_symlinks"]
+    assert not man["io_errors"]
+
+    ok = verify_manifest_against_tree(man, data_dir)
+    assert ok["verified_ok"] is True
+    assert ok["matched"] == 2
+
+    csv_out = format_hashdeep_csv(man)
+    assert "'=danger.txt" in csv_out
+
+    # Tamper bytes and confirm verification fails closed
+    (data_dir / "alpha.txt").write_text("hello WORLD\n", encoding="utf-8")
+    bad = verify_manifest_against_tree(man, data_dir)
+    assert bad["verified_ok"] is False
+    assert any(m["reason"] == "digest_mismatch" for m in bad["mismatches"])
+
+    # Traversal path rejected
+    traversal = {"entries": [{"rel_path": "../escape.txt", "size_bytes": 1, "digest": man["entries"][0]["digest"]}]}
+    trav_res = verify_manifest_against_tree(traversal, data_dir)
+    assert trav_res["verified_ok"] is False
+    assert trav_res["mismatches"][0]["reason"] == "unsafe_rel_path"
+
+    # Multi-algorithm support (blake2b)
+    b2_digest, b2_size = digest_file_streaming(data_dir / "alpha.txt", algorithm="blake2b")
+    assert b2_digest.startswith("blake2b:")
+    assert b2_size == len("hello WORLD\n")
+
+
+def test_all_five_tool_parsers():
+    assert parse_tool_output("rclone_check", "NOTICE: 0 differences found\nNOTICE: 12 matching files\n")["healthy"] is True
+    assert parse_tool_output("rclone_check", "ERROR : a.bin: corrupted\nNOTICE: 1 differences found\n")["healthy"] is False
+
+    assert parse_tool_output("restic_check", "using temporary cache\nno errors were found\n")["healthy"] is True
+    assert parse_tool_output("restic_check", "Fatal: pack 1234 damaged\n")["healthy"] is False
+
+    assert parse_tool_output("kopia_verify", "Verified 24 objects\n")["healthy"] is True
+    assert parse_tool_output("kopia_verify", "Verified 20 objects\nerror reading blob abc\n")["healthy"] is False
+
+    z_ok = "  pool: tank\n state: ONLINE\n  scan: scrub repaired 0B in 00:05:00 with 0 errors\nerrors: No known data errors\n"
+    z_bad = "  pool: tank\n state: DEGRADED\nerrors: Permanent errors have been detected\n"
+    assert parse_tool_output("zpool_status", z_ok)["healthy"] is True
+    assert parse_tool_output("zpool_status", z_bad)["healthy"] is False
+
+    b_ok = "Status: finished\nError summary: no errors found\n"
+    b_bad = "Status: finished\nError summary: csum_errors: 2\n"
+    assert parse_tool_output("btrfs_scrub", b_ok)["healthy"] is True
+    assert parse_tool_output("btrfs_scrub", b_bad)["healthy"] is False
+
+
+def test_quorum_gate_enforces_independence_and_digest_match(tmp_path):
+    f = tmp_path / "blob.bin"
+    f.write_bytes(b"replica-test-bytes")
+    digest, _ = digest_file_streaming(f, algorithm="sha256")
+    other_digest = "sha256:" + ("0" * 64)
+
+    # Same store repeated twice must NOT satisfy quorum=2
+    dup = evaluate_reclaim_quorum(
+        digest,
+        [
+            {"store_id": "remote_a", "status": "verified", "digest": digest},
+            {"store_id": "remote_a", "status": "verified", "digest": digest},
+            {"store_id": "src_disk", "status": "verified", "digest": digest},
+        ],
+        source_store_id="src_disk",
+        required_quorum=2,
+    )
+    assert dup["eligible_for_reclaim"] is False
+    assert dup["verified_store_count"] == 1
+
+    # Digest mismatch on second store blocks reclaim
+    mismatch = evaluate_reclaim_quorum(
+        digest,
+        [
+            {"store_id": "remote_a", "status": "verified", "digest": digest},
+            {"store_id": "remote_b", "status": "verified", "digest": other_digest},
+        ],
+        source_store_id="src_disk",
+        required_quorum=2,
+    )
+    assert mismatch["eligible_for_reclaim"] is False
+
+    # Two independent verified matching stores satisfy quorum=2
+    ok = evaluate_reclaim_quorum(
+        digest,
+        [
+            {"store_id": "remote_a", "status": "verified", "digest": digest},
+            {"store_id": "remote_b", "status": "synced", "digest": digest},
+        ],
+        source_store_id="src_disk",
+        required_quorum=2,
+    )
+    assert ok["eligible_for_reclaim"] is True
+    assert ok["distinct_verified_stores"] == ["remote_a", "remote_b"]
+
+
+def test_cli_manifest_and_quorum_roundtrip(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "sample.dat").write_bytes(b"123456")
+    proc = subprocess.run(
+        [sys.executable, "-m", "storage_replica_verifier.cli", "--manifest-build", str(src)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    man_file = tmp_path / "man.json"
+    man_file.write_text(json.dumps(payload["manifest"]), encoding="utf-8")
+
+    ver = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "storage_replica_verifier.cli",
+            "--manifest-verify",
+            str(man_file),
+            "--verify-root",
+            str(src),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert ver.returncode == 0, ver.stderr
+    assert json.loads(ver.stdout)["manifest_verification"]["verified_ok"] is True
+
+
+def test_zero_hardcoded_numeric_literals_and_no_em_dash():
     src_dir = Path(__file__).parent.parent / "src" / "storage_replica_verifier"
     offenders = []
-    for py_file in src_dir.glob("*.py"):
-        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+    em_dashes = []
+    for py_file in sorted(src_dir.glob("*.py")):
+        text = py_file.read_text(encoding="utf-8")
+        if "\u2014" in text:
+            em_dashes.append(py_file.name)
+        tree = ast.parse(text)
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
                 if node.value not in ALLOWED_NUMBERS:
                     offenders.append(f"{py_file.name}:{node.lineno}:{node.value}")
     assert not offenders, f"Hardcoded numeric literals found: {offenders}"
+    assert not em_dashes, f"Em dashes found: {em_dashes}"

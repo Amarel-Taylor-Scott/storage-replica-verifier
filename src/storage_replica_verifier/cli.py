@@ -1,4 +1,4 @@
-"""CLI entrypoint for read-only storage headroom and replica ledger audits."""
+"""CLI entrypoint for read-only storage headroom, manifests, tool parsers, and replica quorum checks."""
 
 from __future__ import annotations
 
@@ -7,20 +7,51 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
+from .manifests import build_tree_manifest, format_hashdeep_csv, verify_manifest_against_tree
+from .parsers import TOOL_PARSERS, parse_tool_output
+from .quorum import evaluate_reclaim_quorum
 from .verifier import audit_mount_headroom, audit_sync_ledger, load_grid
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Read-only storage headroom and replica ledger auditor.")
+    parser = argparse.ArgumentParser(
+        description="Read-only storage headroom, streaming manifest, tool-report parser, and N-replica quorum verifier."
+    )
     parser.add_argument("--mounts", nargs="*", default=[], help="Mount paths to evaluate.")
     parser.add_argument("--ledger-json", help="Optional JSON ledger file to audit.")
+    parser.add_argument("--manifest-build", help="Directory to scan into a streaming content-digest manifest.")
+    parser.add_argument("--manifest-format", choices=["json", "hashdeep_csv"], default="json", help="Output format for --manifest-build.")
+    parser.add_argument("--manifest-algorithm", help="Hash algorithm override (sha256, sha512, blake2b, blake3).")
+    parser.add_argument("--allow-cross-device", action="store_true", help="Allow crossing mount boundaries during --manifest-build.")
+    parser.add_argument("--manifest-verify", help="Existing manifest JSON file to verify.")
+    parser.add_argument("--verify-root", help="Target directory for --manifest-verify.")
+    parser.add_argument("--parse-tool", choices=sorted(TOOL_PARSERS.keys()), help="Parse output from an external integrity tool.")
+    parser.add_argument("--tool-output", help="Path to captured stdout/stderr text file for --parse-tool.")
+    parser.add_argument("--quorum-json", help="JSON payload containing expected_digest, replicas, optional source_store_id.")
     parser.add_argument("--grid", help="Optional path to verifier_grid.json.")
     args = parser.parse_args()
 
     grid = load_grid(args.grid)
+    indent = int(grid["parameters"]["json_indent_spaces"]["active"])
+
+    if args.manifest_build and args.manifest_format == "hashdeep_csv":
+        manifest = build_tree_manifest(
+            args.manifest_build,
+            same_filesystem=not args.allow_cross_device,
+            algorithm=args.manifest_algorithm,
+            grid=grid,
+        )
+        print(format_hashdeep_csv(manifest, grid=grid), end="")
+        return 1 if manifest["io_errors"] else 0
+
     report: Dict[str, Any] = {}
+    failed = False
+
     if args.mounts:
-        report["headroom"] = audit_mount_headroom(args.mounts, grid=grid)
+        hr = audit_mount_headroom(args.mounts, grid=grid)
+        report["headroom"] = hr
+        failed = failed or bool(hr.get("blocked_any", False))
+
     if args.ledger_json:
         raw = json.loads(Path(args.ledger_json).read_text(encoding="utf-8"))
         entries: List[Dict[str, Any]] = []
@@ -36,12 +67,50 @@ def main() -> int:
                     {"id": k, **(v if isinstance(v, dict) else {"status": str(v)})}
                     for k, v in raw.items()
                 ]
-        report["ledger"] = audit_sync_ledger(entries, grid=grid)
-    indent = int(grid["parameters"]["json_indent_spaces"]["active"])
+        led = audit_sync_ledger(entries, grid=grid)
+        report["ledger"] = led
+        failed = failed or int(led.get("needs_attention_count", 0)) > 0
+
+    if args.manifest_build:
+        man = build_tree_manifest(
+            args.manifest_build,
+            same_filesystem=not args.allow_cross_device,
+            algorithm=args.manifest_algorithm,
+            grid=grid,
+        )
+        report["manifest"] = man
+        failed = failed or bool(man["io_errors"])
+
+    if args.manifest_verify:
+        if not args.verify_root:
+            raise SystemExit("--manifest-verify requires --verify-root")
+        man_in = json.loads(Path(args.manifest_verify).read_text(encoding="utf-8"))
+        ver = verify_manifest_against_tree(man_in, args.verify_root, grid=grid)
+        report["manifest_verification"] = ver
+        failed = failed or (not bool(ver["verified_ok"]))
+
+    if args.parse_tool:
+        if not args.tool_output:
+            raise SystemExit("--parse-tool requires --tool-output")
+        text = Path(args.tool_output).read_text(encoding="utf-8")
+        parsed = parse_tool_output(args.parse_tool, text)
+        report["tool_check"] = parsed
+        failed = failed or (not bool(parsed["healthy"]))
+
+    if args.quorum_json:
+        qraw = json.loads(Path(args.quorum_json).read_text(encoding="utf-8"))
+        qrep = evaluate_reclaim_quorum(
+            str(qraw.get("expected_digest") or ""),
+            qraw.get("replicas", []),
+            source_store_id=qraw.get("source_store_id"),
+            required_quorum=qraw.get("required_quorum"),
+            grid=grid,
+        )
+        report["quorum"] = qrep
+        failed = failed or (not bool(qrep["eligible_for_reclaim"]))
+
     print(json.dumps(report, indent=indent))
-    blocked = bool(report.get("headroom", {}).get("blocked_any", False))
-    attention = int(report.get("ledger", {}).get("needs_attention_count", 0)) > 0
-    return 1 if (blocked or attention) else 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
