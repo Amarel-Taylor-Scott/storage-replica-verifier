@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -25,15 +26,24 @@ def audit_mount_headroom(
     cfg = grid or load_grid()
     warn_bytes = int(_axis(cfg, "min_free_bytes_warn"))
     block_bytes = int(_axis(cfg, "min_free_bytes_block"))
+    if block_bytes < 0 or warn_bytes < block_bytes:
+        raise ValueError("Invalid headroom thresholds: require 0 <= block_bytes <= warn_bytes")
     results: List[Dict[str, Any]] = []
     blocked_any = False
 
     for mp in mount_paths:
         path = Path(mp)
         if not path.exists():
-            results.append({"mount": mp, "status": "missing", "free_bytes": 0, "total_bytes": 0})
+            blocked_any = True
+            results.append({"mount": mp, "status": "missing", "is_mountpoint": False, "free_bytes": 0, "total_bytes": 0})
             continue
-        usage = shutil.disk_usage(path)
+        try:
+            usage = shutil.disk_usage(path)
+            is_mnt = os.path.ismount(path)
+        except OSError as exc:
+            blocked_any = True
+            results.append({"mount": mp, "status": "io_error", "error": type(exc).__name__, "is_mountpoint": False, "free_bytes": 0, "total_bytes": 0})
+            continue
         if usage.free < block_bytes:
             status = "block_writes"
             blocked_any = True
@@ -45,6 +55,7 @@ def audit_mount_headroom(
             {
                 "mount": mp,
                 "status": status,
+                "is_mountpoint": is_mnt,
                 "free_bytes": usage.free,
                 "total_bytes": usage.total,
             }
@@ -68,13 +79,17 @@ def audit_sync_ledger(
     needs_attention: List[Dict[str, Any]] = []
 
     for row in entries:
+        if not isinstance(row, dict):
+            continue
         status = str(row.get("status") or row.get("state") or "unknown").strip().lower()
         counts[status] += 1
-        if status in retry_tokens or status not in verified_tokens:
+        if status not in verified_tokens:
+            bucket = "retry_pending" if status in retry_tokens else "failed_or_unknown"
             needs_attention.append(
                 {
                     "id": str(row.get("id") or row.get("key") or row.get("name") or "unnamed"),
                     "status": status,
+                    "bucket": bucket,
                 }
             )
 

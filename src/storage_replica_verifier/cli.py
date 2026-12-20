@@ -39,7 +39,9 @@ def main() -> int:
         report["ledger"] = audit_sync_ledger(entries, grid=grid)
     indent = int(grid["parameters"]["json_indent_spaces"]["active"])
     print(json.dumps(report, indent=indent))
-    return 0
+    blocked = bool(report.get("headroom", {}).get("blocked_any", False))
+    attention = int(report.get("ledger", {}).get("needs_attention_count", 0)) > 0
+    return 1 if (blocked or attention) else 0
 
 
 if __name__ == "__main__":
