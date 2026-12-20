@@ -1,0 +1,20 @@
+{
+  "schema_id": "universal.storage_replica_grid.v1",
+  "generation": 1,
+  "active_cell_id": "readonly_audit_v1",
+  "parameters": {
+    "min_free_bytes_warn": { "type": "integer_range", "low": 1073741824, "active": 21474836480, "high": 549755813888 },
+    "min_free_bytes_block": { "type": "integer_range", "low": 268435456, "active": 5368709120, "high": 107374182400 },
+    "verified_status_tokens": {
+      "type": "choice",
+      "values": [["verified", "ok", "complete", "completed", "synced"]],
+      "active": ["verified", "ok", "complete", "completed", "synced"]
+    },
+    "retry_status_tokens": {
+      "type": "choice",
+      "values": [["retry_pending", "pending", "timeout", "partial", "error"]],
+      "active": ["retry_pending", "pending", "timeout", "partial", "error"]
+    },
+    "json_indent_spaces": { "type": "integer_range", "low": 0, "active": 2, "high": 8 }
+  }
+}

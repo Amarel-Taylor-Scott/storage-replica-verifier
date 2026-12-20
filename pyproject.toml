@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "storage-replica-verifier"
+version = "0.1.0"
+description = "Read-only storage headroom guardrail checker, replica ledger auditor, and checksum-verified duplicate report builder."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Taylor Amarel" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: System :: Archiving :: Backup",
+]
+
+[project.scripts]
+storage-replica-verifier = "storage_replica_verifier.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+storage_replica_verifier = ["data/*.json"]
