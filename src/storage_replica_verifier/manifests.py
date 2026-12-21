@@ -278,3 +278,244 @@ def format_hashdeep_csv(
         path_val = _neutralize_csv_cell(str(row.get("rel_path") or ""), prefixes)
         writer.writerow([size_val, digest_val, path_val])
     return buf.getvalue()
+
+
+def digest_file_multi_streaming(
+    file_path: str | Path,
+    *,
+    algorithms: Optional[Sequence[str]] = None,
+    grid: Optional[Dict[str, Any]] = None,
+) -> Tuple[Dict[str, str], int]:
+    """Hash a regular file across multiple algorithms (default SHA-256 + BLAKE2b) in a single pass."""
+    cfg = grid or load_grid()
+    raw_algs = list(algorithms) if algorithms is not None else [str(x) for x in _axis(cfg, "dual_hash_algorithms")]
+    if not raw_algs:
+        raise ValueError("At least one hash algorithm is required.")
+    supported = {str(x).lower() for x in _axis(cfg, "supported_hash_algorithms")}
+    norm_algs: List[str] = []
+    for item in raw_algs:
+        alg = str(item).strip().lower()
+        if alg not in supported:
+            raise ValueError(f"Unsupported hash algorithm '{alg}'.")
+        if alg not in norm_algs:
+            norm_algs.append(alg)
+
+    chunk_bytes = int(_axis(cfg, "stream_chunk_bytes"))
+    if chunk_bytes <= 0:
+        raise ValueError("stream_chunk_bytes must be positive.")
+
+    path = Path(file_path)
+    if path.is_symlink():
+        raise PermissionError(f"Refusing to follow symlink: {path}")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Not a regular file: {path}")
+        hashers = {alg: _new_hasher(alg) for alg in norm_algs}
+        total_bytes = 0
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            while True:
+                buf = handle.read(chunk_bytes)
+                if not buf:
+                    break
+                for hasher in hashers.values():
+                    hasher.update(buf)
+                total_bytes += len(buf)
+    finally:
+        os.close(fd)
+
+    digests = {alg: format_tagged_digest(alg, hashers[alg].hexdigest()) for alg in norm_algs}
+    return digests, total_bytes
+
+
+def build_hashdeep_manifest(
+    root_dir: str | Path,
+    *,
+    same_filesystem: bool = True,
+    algorithms: Optional[Sequence[str]] = None,
+    grid: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build a single-pass multi-algorithm (SHA-256 + BLAKE2b) symlink-safe manifest."""
+    cfg = grid or load_grid()
+    raw_algs = list(algorithms) if algorithms is not None else [str(x) for x in _axis(cfg, "dual_hash_algorithms")]
+    norm_algs = [str(x).strip().lower() for x in raw_algs]
+    root = Path(root_dir)
+    if not root.exists() or not root.is_dir():
+        raise FileNotFoundError(f"Directory not found: {root}")
+    if root.is_symlink():
+        raise PermissionError(f"Refusing to traverse symlink root: {root}")
+
+    root_dev = root.stat().st_dev
+    entries: List[Dict[str, Any]] = []
+    skipped_symlinks: List[str] = []
+    skipped_cross_device: List[str] = []
+    io_errors: List[Dict[str, str]] = []
+
+    for dirpath, dirnames, filenames in os.walk(str(root), followlinks=False):
+        current = Path(dirpath)
+        kept_dirs: List[str] = []
+        for dname in sorted(dirnames):
+            cand = current / dname
+            rel = cand.relative_to(root).as_posix()
+            if cand.is_symlink():
+                skipped_symlinks.append(rel)
+                continue
+            if same_filesystem:
+                try:
+                    if cand.lstat().st_dev != root_dev:
+                        skipped_cross_device.append(rel)
+                        continue
+                except OSError as exc:
+                    io_errors.append({"path": rel, "error": type(exc).__name__})
+                    continue
+            kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames):
+            cand = current / fname
+            rel = cand.relative_to(root).as_posix()
+            if cand.is_symlink():
+                skipped_symlinks.append(rel)
+                continue
+            try:
+                lstat = cand.lstat()
+                if same_filesystem and lstat.st_dev != root_dev:
+                    skipped_cross_device.append(rel)
+                    continue
+                if not stat.S_ISREG(lstat.st_mode):
+                    continue
+                digests, size_bytes = digest_file_multi_streaming(
+                    cand,
+                    algorithms=norm_algs,
+                    grid=cfg,
+                )
+                primary_alg = norm_algs[0]
+                entries.append(
+                    {
+                        "rel_path": rel,
+                        "size_bytes": size_bytes,
+                        "mtime_ns": int(lstat.st_mtime_ns),
+                        "digest": digests[primary_alg],
+                        "digests": digests,
+                    }
+                )
+            except (OSError, PermissionError, ValueError) as exc:
+                io_errors.append({"path": rel, "error": type(exc).__name__})
+
+    entries.sort(key=lambda item: item["rel_path"])
+    return {
+        "schema_id": "universal.replica_multi_hashdeep_manifest.v1",
+        "algorithms": norm_algs,
+        "same_filesystem": same_filesystem,
+        "entry_count": len(entries),
+        "total_bytes": sum(int(e["size_bytes"]) for e in entries),
+        "skipped_symlinks": skipped_symlinks,
+        "skipped_cross_device": skipped_cross_device,
+        "io_errors": io_errors,
+        "entries": entries,
+    }
+
+
+def format_hashdeep_v1(
+    manifest: Dict[str, Any],
+    *,
+    neutralize_formulas: bool = True,
+    grid: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Emit a HASHDEEP-1.0 compatible multi-algorithm manifest."""
+    cfg = grid or load_grid()
+    header = str(_axis(cfg, "hashdeep_format_header"))
+    prefixes = tuple(str(p) for p in _axis(cfg, "csv_formula_prefixes"))
+    algs = list(manifest.get("algorithms") or [])
+    if not algs:
+        single = str(manifest.get("algorithm") or _axis(cfg, "default_hash_algorithm"))
+        algs = [single]
+
+    lines = [
+        header,
+        f"%%%% size,{','.join(algs)},filename",
+        "## Generated by storage-replica-verifier",
+    ]
+    for row in manifest.get("entries", []):
+        size_val = str(int(row.get("size_bytes", 0)))
+        row_digests = row.get("digests")
+        hex_cols: List[str] = []
+        for alg in algs:
+            tagged = ""
+            if isinstance(row_digests, dict) and alg in row_digests:
+                tagged = str(row_digests[alg])
+            elif row.get("digest"):
+                tagged = str(row["digest"])
+            _, hex_val = split_tagged_digest(tagged, grid=cfg)
+            hex_cols.append(hex_val)
+        rel_path = str(row.get("rel_path") or "")
+        if neutralize_formulas:
+            rel_path = _neutralize_csv_cell(rel_path, prefixes)
+        lines.append(",".join([size_val, *hex_cols, rel_path]))
+    return "\n".join(lines) + "\n"
+
+
+def parse_hashdeep_v1(
+    text: str,
+    *,
+    grid: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Parse a HASHDEEP-1.0 compatible manifest back into structured entries."""
+    cfg = grid or load_grid()
+    expected_header = str(_axis(cfg, "hashdeep_format_header"))
+    supported = {str(x).lower() for x in _axis(cfg, "supported_hash_algorithms")}
+
+    raw_lines = [line.rstrip("\r\n") for line in text.splitlines() if line.strip()]
+    if not raw_lines or raw_lines[0] != expected_header:
+        raise ValueError(f"Invalid hashdeep header: expected '{expected_header}'.")
+
+    columns: List[str] = []
+    entries: List[Dict[str, Any]] = []
+    for line in raw_lines[1:]:
+        if line.startswith("%%%% "):
+            columns = [part.strip().lower() for part in line[len("%%%% ") :].split(",")]
+            continue
+        if line.startswith("##"):
+            continue
+        if not columns or columns[0] != "size" or columns[-1] != "filename":
+            raise ValueError("Missing or invalid hashdeep column declaration line.")
+        algs = columns[1:-1]
+        if not algs or any(alg not in supported for alg in algs):
+            raise ValueError(f"Unsupported hashdeep algorithm columns: {algs}")
+        expected_split_count = len(algs) + 1
+        parts = line.split(",", expected_split_count)
+        if len(parts) != expected_split_count + 1:
+            raise ValueError(f"Malformed hashdeep data row: {line}")
+        size_bytes = int(parts[0])
+        if size_bytes < 0:
+            raise ValueError("Negative file size in hashdeep row.")
+        rel_path = parts[-1]
+        digests: Dict[str, str] = {}
+        for idx, alg in enumerate(algs):
+            hex_val = parts[idx + 1]
+            tagged = format_tagged_digest(alg, hex_val)
+            split_tagged_digest(tagged, grid=cfg)
+            digests[alg] = tagged
+        entries.append(
+            {
+                "rel_path": rel_path,
+                "size_bytes": size_bytes,
+                "digest": digests[algs[0]],
+                "digests": digests,
+            }
+        )
+
+    if not columns:
+        raise ValueError("Missing hashdeep column declaration line.")
+    parsed_algs = columns[1:-1]
+    entries.sort(key=lambda item: item["rel_path"])
+    return {
+        "schema_id": "universal.replica_multi_hashdeep_manifest.v1",
+        "algorithms": parsed_algs,
+        "entry_count": len(entries),
+        "total_bytes": sum(int(e["size_bytes"]) for e in entries),
+        "entries": entries,
+    }

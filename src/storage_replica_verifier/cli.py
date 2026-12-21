@@ -7,9 +7,15 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .manifests import build_tree_manifest, format_hashdeep_csv, verify_manifest_against_tree
+from .manifests import (
+    build_hashdeep_manifest,
+    build_tree_manifest,
+    format_hashdeep_csv,
+    format_hashdeep_v1,
+    verify_manifest_against_tree,
+)
 from .parsers import TOOL_PARSERS, parse_tool_output
-from .quorum import evaluate_reclaim_quorum
+from .quorum import evaluate_pre_delete_quorum_gate, evaluate_reclaim_quorum
 from .verifier import audit_mount_headroom, audit_sync_ledger, load_grid
 
 
@@ -20,7 +26,7 @@ def main() -> int:
     parser.add_argument("--mounts", nargs="*", default=[], help="Mount paths to evaluate.")
     parser.add_argument("--ledger-json", help="Optional JSON ledger file to audit.")
     parser.add_argument("--manifest-build", help="Directory to scan into a streaming content-digest manifest.")
-    parser.add_argument("--manifest-format", choices=["json", "hashdeep_csv"], default="json", help="Output format for --manifest-build.")
+    parser.add_argument("--manifest-format", choices=["json", "hashdeep_csv", "hashdeep_v1", "dual_json"], default="json", help="Output format for --manifest-build.")
     parser.add_argument("--manifest-algorithm", help="Hash algorithm override (sha256, sha512, blake2b, blake3).")
     parser.add_argument("--allow-cross-device", action="store_true", help="Allow crossing mount boundaries during --manifest-build.")
     parser.add_argument("--manifest-verify", help="Existing manifest JSON file to verify.")
@@ -28,6 +34,7 @@ def main() -> int:
     parser.add_argument("--parse-tool", choices=sorted(TOOL_PARSERS.keys()), help="Parse output from an external integrity tool.")
     parser.add_argument("--tool-output", help="Path to captured stdout/stderr text file for --parse-tool.")
     parser.add_argument("--quorum-json", help="JSON payload containing expected_digest, replicas, optional source_store_id.")
+    parser.add_argument("--pre-delete-gate-json", help="JSON payload for tree-level N-replica multi-digest pre-delete quorum gate.")
     parser.add_argument("--grid", help="Optional path to verifier_grid.json.")
     args = parser.parse_args()
 
@@ -42,6 +49,17 @@ def main() -> int:
             grid=grid,
         )
         print(format_hashdeep_csv(manifest, grid=grid), end="")
+        return 1 if manifest["io_errors"] else 0
+
+    if args.manifest_build and args.manifest_format == "hashdeep_v1":
+        algs = [args.manifest_algorithm] if args.manifest_algorithm else None
+        manifest = build_hashdeep_manifest(
+            args.manifest_build,
+            same_filesystem=not args.allow_cross_device,
+            algorithms=algs,
+            grid=grid,
+        )
+        print(format_hashdeep_v1(manifest, grid=grid), end="")
         return 1 if manifest["io_errors"] else 0
 
     report: Dict[str, Any] = {}
@@ -72,12 +90,21 @@ def main() -> int:
         failed = failed or int(led.get("needs_attention_count", 0)) > 0
 
     if args.manifest_build:
-        man = build_tree_manifest(
-            args.manifest_build,
-            same_filesystem=not args.allow_cross_device,
-            algorithm=args.manifest_algorithm,
-            grid=grid,
-        )
+        if args.manifest_format == "dual_json":
+            algs = [args.manifest_algorithm] if args.manifest_algorithm else None
+            man = build_hashdeep_manifest(
+                args.manifest_build,
+                same_filesystem=not args.allow_cross_device,
+                algorithms=algs,
+                grid=grid,
+            )
+        else:
+            man = build_tree_manifest(
+                args.manifest_build,
+                same_filesystem=not args.allow_cross_device,
+                algorithm=args.manifest_algorithm,
+                grid=grid,
+            )
         report["manifest"] = man
         failed = failed or bool(man["io_errors"])
 
@@ -108,6 +135,21 @@ def main() -> int:
         )
         report["quorum"] = qrep
         failed = failed or (not bool(qrep["eligible_for_reclaim"]))
+
+    if args.pre_delete_gate_json:
+        praw = json.loads(Path(args.pre_delete_gate_json).read_text(encoding="utf-8"))
+        prep = evaluate_pre_delete_quorum_gate(
+            praw.get("source_manifest", {}),
+            praw.get("replica_manifests", []),
+            source_store_id=str(praw.get("source_store_id") or ""),
+            required_quorum=praw.get("required_quorum"),
+            now_epoch_sec=praw.get("now_epoch_sec"),
+            min_quiet_seconds=praw.get("min_quiet_seconds"),
+            require_all_algorithms=praw.get("require_all_algorithms"),
+            grid=grid,
+        )
+        report["pre_delete_gate"] = prep
+        failed = failed or (not bool(prep["safe_to_delete"]))
 
     print(json.dumps(report, indent=indent))
     return 1 if failed else 0

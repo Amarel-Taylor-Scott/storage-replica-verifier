@@ -25,6 +25,32 @@
       "values": [["sha256", "sha512", "blake2b", "blake3"]],
       "active": ["sha256", "sha512", "blake2b", "blake3"]
     },
+    "dual_hash_algorithms": {
+      "type": "choice",
+      "values": [["sha256", "blake2b"], ["sha256", "sha512"]],
+      "active": ["sha256", "blake2b"]
+    },
+    "hashdeep_format_header": {
+      "type": "choice",
+      "values": ["%%%% HASHDEEP-1.0"],
+      "active": "%%%% HASHDEEP-1.0"
+    },
+    "min_quiet_seconds_before_delete": {
+      "type": "integer_range",
+      "low": 0,
+      "active": 300,
+      "high": 86400
+    },
+    "ns_per_second": {
+      "type": "integer_range",
+      "low": 1000000000,
+      "active": 1000000000,
+      "high": 1000000000
+    },
+    "pre_delete_require_all_algorithms": {
+      "type": "boolean",
+      "active": true
+    },
     "stream_chunk_bytes": { "type": "integer_range", "low": 4096, "active": 1048576, "high": 16777216 },
     "required_replica_quorum": { "type": "integer_range", "low": 2, "active": 2, "high": 6 },
     "max_manifest_errors_before_fail": { "type": "integer_range", "low": 0, "active": 0, "high": 10 },
