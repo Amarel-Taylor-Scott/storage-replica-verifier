@@ -16,6 +16,10 @@ from .manifests import (
 )
 from .parsers import TOOL_PARSERS, parse_tool_output
 from .quorum import evaluate_pre_delete_quorum_gate, evaluate_reclaim_quorum
+from .silo_tape_parity import (
+    evaluate_multi_silo_replica_parity,
+    verify_silo_parity_receipt,
+)
 from .verifier import audit_mount_headroom, audit_sync_ledger, load_grid
 
 
@@ -35,6 +39,10 @@ def main() -> int:
     parser.add_argument("--tool-output", help="Path to captured stdout/stderr text file for --parse-tool.")
     parser.add_argument("--quorum-json", help="JSON payload containing expected_digest, replicas, optional source_store_id.")
     parser.add_argument("--pre-delete-gate-json", help="JSON payload for tree-level N-replica multi-digest pre-delete quorum gate.")
+    parser.add_argument("--silo-parity-json", help="JSON payload for Multi-Silo Org Brain and Computer-Use action-tape 0-100 analog parity check.")
+    parser.add_argument("--usable-floor", type=float, default=None, help="Override 0-100 usable replica confidence floor (default: 70.0).")
+    parser.add_argument("--strict-parity", action="store_true", help="Use strict 85/100 analog replica confidence floor for --silo-parity-json.")
+    parser.add_argument("--verify-receipt", help="Verify an RFC 8785 JCS parity receipt JSON file.")
     parser.add_argument("--grid", help="Optional path to verifier_grid.json.")
     args = parser.parse_args()
 
@@ -150,6 +158,30 @@ def main() -> int:
         )
         report["pre_delete_gate"] = prep
         failed = failed or (not bool(prep["safe_to_delete"]))
+
+    if args.silo_parity_json:
+        sraw = json.loads(Path(args.silo_parity_json).read_text(encoding="utf-8"))
+        srep = evaluate_multi_silo_replica_parity(
+            sraw.get("primary_silo", {}),
+            sraw.get("replica_silos", []),
+            required_quorum=sraw.get("required_quorum"),
+            usable_confidence_floor_0_100=args.usable_floor,
+            strict=bool(args.strict_parity or sraw.get("strict", False)),
+            require_all_algorithms=sraw.get("require_all_algorithms"),
+            grid=grid,
+        )
+        report["silo_parity"] = srep
+        failed = failed or (srep["parity_verdict"] != "verified_parity")
+
+    if args.verify_receipt:
+        rraw = json.loads(Path(args.verify_receipt).read_text(encoding="utf-8"))
+        target = rraw.get("silo_parity") if isinstance(rraw, dict) and isinstance(rraw.get("silo_parity"), dict) else rraw
+        ok = verify_silo_parity_receipt(target, grid=grid)
+        report["receipt_verification"] = {
+            "valid": ok,
+            "receipt_sha256": target.get("receipt_sha256") if isinstance(target, dict) else None,
+        }
+        failed = failed or (not ok)
 
     print(json.dumps(report, indent=indent))
     return 1 if failed else 0

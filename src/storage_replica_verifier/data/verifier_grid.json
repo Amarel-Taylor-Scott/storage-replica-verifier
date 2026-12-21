@@ -1,7 +1,7 @@
 {
-  "schema_id": "universal.storage_replica_grid.v2",
-  "generation": 2,
-  "active_cell_id": "content_verified_quorum_v2",
+  "schema_id": "universal.storage_replica_grid.v3",
+  "generation": 3,
+  "active_cell_id": "multi_silo_tape_parity_analog_v3",
   "parameters": {
     "min_free_bytes_warn": { "type": "integer_range", "low": 1073741824, "active": 21474836480, "high": 549755813888 },
     "min_free_bytes_block": { "type": "integer_range", "low": 268435456, "active": 5368709120, "high": 107374182400 },
@@ -61,6 +61,49 @@
       "active": ["=", "+", "-", "@", "\t", "\r"]
     },
     "scrub_stale_days_warn": { "type": "integer_range", "low": 7, "active": 30, "high": 180 },
-    "json_indent_spaces": { "type": "integer_range", "low": 0, "active": 2, "high": 8 }
+    "json_indent_spaces": { "type": "integer_range", "low": 0, "active": 2, "high": 8 },
+    "analog_scale_max": { "type": "float_range", "low": 100.0, "active": 100.0, "high": 100.0 },
+    "usable_replica_confidence_floor_0_100": { "type": "float_range", "low": 50.0, "active": 70.0, "high": 95.0 },
+    "strict_replica_confidence_floor_0_100": { "type": "float_range", "low": 70.0, "active": 85.0, "high": 99.0 },
+    "analog_round_digits": { "type": "integer_range", "low": 0, "active": 2, "high": 6 },
+    "silo_weight_manifest_parity": { "type": "float_range", "low": 0.1, "active": 0.45, "high": 1.0 },
+    "silo_weight_quorum_coverage": { "type": "float_range", "low": 0.1, "active": 0.35, "high": 1.0 },
+    "silo_weight_tape_chain_integrity": { "type": "float_range", "low": 0.1, "active": 0.20, "high": 1.0 },
+    "tape_genesis_fill_char": { "type": "choice", "values": ["0"], "active": "0" },
+    "tape_hash_hex_length": { "type": "integer_range", "low": 64, "active": 64, "high": 64 },
+    "silo_parity_schema_id": {
+      "type": "choice",
+      "values": ["universal.multi_silo_tape_replica_parity.v1"],
+      "active": "universal.multi_silo_tape_replica_parity.v1"
+    },
+    "jcs_min_scientific_exp_inclusive": { "type": "integer_range", "low": 21, "active": 21, "high": 21 },
+    "jcs_max_small_scientific_exp_exclusive": { "type": "integer_range", "low": -6, "active": -6, "high": -6 },
+    "jcs_control_char_limit": { "type": "integer_range", "low": 32, "active": 32, "high": 32 },
+    "jcs_unicode_escape_width": { "type": "integer_range", "low": 4, "active": 4, "high": 4 },
+    "jcs_surrogate_low": { "type": "integer_range", "low": 55296, "active": 55296, "high": 55296 },
+    "jcs_surrogate_high": { "type": "integer_range", "low": 57343, "active": 57343, "high": 57343 },
+    "jcs_max_nesting_depth": { "type": "integer_range", "low": 16, "active": 64, "high": 128 },
+    "jcs_separators": { "type": "choice", "values": [[",", ":"]], "active": [",", ":"] },
+    "jcs_char_escape_map": {
+      "type": "choice",
+      "values": [{
+        "\"": "\\\"",
+        "\\": "\\\\",
+        "\b": "\\b",
+        "\f": "\\f",
+        "\n": "\\n",
+        "\r": "\\r",
+        "\t": "\\t"
+      }],
+      "active": {
+        "\"": "\\\"",
+        "\\": "\\\\",
+        "\b": "\\b",
+        "\f": "\\f",
+        "\n": "\\n",
+        "\r": "\\r",
+        "\t": "\\t"
+      }
+    }
   }
 }

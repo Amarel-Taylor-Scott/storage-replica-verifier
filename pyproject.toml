@@ -4,17 +4,32 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "storage-replica-verifier"
-version = "0.2.0"
-description = "Read-only storage headroom checker, symlink-safe streaming manifest builder/verifier, backup/filesystem tool output parsers, and fail-closed N-replica quorum gate."
+version = "0.4.0"
+description = "Read-only storage headroom checker, symlink-safe streaming manifest builder/verifier, backup/filesystem tool output parsers, fail-closed N-replica quorum gate, and Multi-Silo Org Brain + Computer-Use action-tape 0-100 analog parity verifier with RFC 8785 JCS receipts."
 readme = "README.md"
-license = "MIT"
+license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [{ name = "Taylor Amarel" }]
+keywords = [
+    "storage",
+    "backup",
+    "replica",
+    "quorum",
+    "hashdeep",
+    "computer-use",
+    "org-brain",
+    "rfc8785",
+]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
     "Topic :: System :: Archiving :: Backup",
 ]
+
+[project.urls]
+Repository = "https://github.com/Amarel-Taylor-Scott/storage-replica-verifier"
+Issues = "https://github.com/Amarel-Taylor-Scott/storage-replica-verifier/issues"
+Documentation = "https://teleionlabs.com/computer-use"
 
 [project.scripts]
 storage-replica-verifier = "storage_replica_verifier.cli:main"

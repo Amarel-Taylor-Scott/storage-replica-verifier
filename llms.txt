@@ -1,0 +1,21 @@
+# storage-replica-verifier (MIT Pure-Stdlib Storage Quorum & Multi-Silo Action-Tape Parity Verifier)
+
+> Zero-dependency, read-only Python 3.10+ verifier for mount headroom, streaming SHA-256/BLAKE2b HASHDEEP-1.0 manifests, backup/filesystem tool logs, fail-closed N-replica delete quorum gates, and Multi-Silo Org Brain + Computer-Use action-tape 0-100 analog replica parity with RFC 8785 JCS SHA-256 receipts.
+
+## Key Artifacts
+- [README.md](README.md): Capabilities, Multi-Silo + action-tape parity quickstart (`70/100` default usable floor), and CLI examples.
+- [SKILL.md](SKILL.md): Agent skill instructions, read-only guardrails, and CLI workflow.
+- [ATTRIBUTION_AND_PRIOR_ART.md](ATTRIBUTION_AND_PRIOR_ART.md): Standards and literature citations (FIPS 180-4, RFC 7693, RFC 8785 JCS, `hashdeep`, Thomas/Gifford quorum) plus MIT clean-room notice.
+- [LICENSE](LICENSE): MIT License.
+
+## Quickstart
+- Install: `python3 -m pip install --no-build-isolation --no-deps -e .`
+- Verify Multi-Silo + action-tape parity: `storage-replica-verifier --silo-parity-json parity.json > receipt.json`
+- Verify RFC 8785 JCS receipt: `storage-replica-verifier --verify-receipt receipt.json`
+- Run tests (including AST zero-magic-literal gate): `PYTHONPATH=src python3 -m pytest -q`
+
+## Ecosystem & Free Hosted Org Brain
+- [Open-Core Analog Org Brain Generator](https://github.com/Amarel-Taylor-Scott/org-brain-generator): Self-hosted `0-100` analog epistemic memory engine and MCP server.
+- [Free Computer-Use Org Brain Overview](https://teleionlabs.com/computer-use): Continuous `0-100` confidence calibration, Set-of-Mark relay, and tamper-evident execution tapes.
+- [Computer-Use Journey Studio Playground](https://amarel-taylor-scott.github.io/playgrounds/computer-use-journey-studio/): Interactive zero-upload browser calibration lab.
+- [Free One-Click Remote MCP Org Brain](https://app.teleionlabs.com/start): Instant free remote MCP Org Brain setup.
